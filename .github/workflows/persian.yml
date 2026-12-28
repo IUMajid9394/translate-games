@@ -1,0 +1,74 @@
+name: Persian APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    # ubuntu-24.04 ships with the Android SDK preinstalled.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Fetch Remote Play and CouchSubs sources
+        run: |
+          # chiaki-ng is pinned as a submodule; only the native dependencies it needs are fetched.
+          git submodule update --init --depth 1 third_party/chiaki-ng third_party/couchsubs
+          git -C third_party/chiaki-ng submodule update --init --depth 1 \
+            third-party/nanopb third-party/jerasure third-party/gf-complete third-party/curl
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install protobuf tools
+        run: |
+          # nanopb's code generator needs protoc and the protobuf Python package.
+          python -m pip install --quiet protobuf grpcio-tools
+          mkdir -p "$HOME/bin"
+          printf '#!/bin/sh\nexec python -m grpc_tools.protoc "$@"\n' > "$HOME/bin/protoc"
+          chmod +x "$HOME/bin/protoc"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Package the LG TV app
+        run: |
+          # CouchSubs' webOS app, packaged with LG's own tool; the Android app installs it on the TV.
+          npm install -g --no-audit --no-fund @webos-tools/cli@3
+          ./scripts/package-tv.sh
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Add Persian
+        run: |
+          cat > persian.py <<'PY'
+          import re
+          def edit(path, old, new):
+              s = open(path, encoding="utf-8").read()
+              assert old in s, (path, old)
+              open(path, "w", encoding="utf-8").write(s.replace(old, new, 1))
+          main = "app/src/main/"
+          data = main + "java/com/ozkan/altyazi/data/AppSettings.kt"
+          edit(data, 'ARABIC("ar", R.string.lang_ar, false),', 'ARABIC("ar", R.string.lang_ar, false),\n    PERSIAN("fa", R.string.lang_fa, false),')
+          edit(data, "val targetLanguage: Language = Language.TURKISH,", "val targetLanguage: Language = Language.PERSIAN,")
+          for p in (main + "res/values/strings.xml", main + "res/values-tr/strings.xml"):
+              edit(p, "</resources>", '<string name="lang_fa">فارسی</string>\n</resources>')
+          PY
+          python3 persian.py
+
+      - name: Build
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: persian-apk
+          path: app/build/outputs/apk/release/app-release.apk
